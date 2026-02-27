@@ -1,0 +1,11 @@
+import { serve } from '@hono/node-server'
+import { Hono } from 'hono'
+import { cors } from 'hono/cors'
+import * as dotenv from 'dotenv'
+
+import { inventoryRouter } from './routes/inventory'
+import { productsRouter } from './routes/products'
+import { warehousesRouter } from './routes/warehouses'
+import { inventoryEvents } from './sse'
+
+// ... (Will use multi_replace to edit this file in the next step to not overwrite)
