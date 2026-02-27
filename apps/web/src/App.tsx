@@ -273,10 +273,10 @@ export default function App() {
     };
 
     const downloadTemplate = () => {
-        const header = "SKU,Warehouse Name,Quantity Change,Reason (Optional)";
+        const header = "SKU,Warehouse Name,Total Quantity,Reserved Quantity,Reason (Optional)";
         const sampleProduct = products.length > 0 ? products[0].sku : "EXAMPLE-SKU-123";
         const sampleWarehouse = warehouses.length > 0 ? warehouses[0].name : "Main Warehouse";
-        const sampleRow = `${sampleProduct},${sampleWarehouse},50,Initial Stock`;
+        const sampleRow = `${sampleProduct},${sampleWarehouse},150,20,Physical Audit Sync`;
 
         const csvContent = "data:text/csv;charset=utf-8," + [header, sampleRow].join('\n');
         const encodedUri = encodeURI(csvContent);

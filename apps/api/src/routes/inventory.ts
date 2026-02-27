@@ -260,17 +260,21 @@ inventoryRouter.post('/upload', async (c) => {
             if (!row.trim() || row.startsWith('SKU')) continue; // skip empty and header
 
             try {
-                // Expected format: SKU,WarehouseName,QuantityChange,Reason
+                // Expected format: SKU,WarehouseName,TotalQuantity,ReservedQuantity,Reason
                 const cols = row.split(',').map(s => s.replace(/(^["']|["']$)/g, '').trim());
                 const sku = cols[0];
                 const warehouseName = cols[1];
-                const qtyChangeRaw = cols[2];
-                const reason = cols[3];
+                const totalQtyRaw = cols[2];
+                const reservedQtyRaw = cols[3];
+                const reason = cols.length > 4 ? cols.slice(4).join(',') : '';
 
-                if (!sku || !warehouseName || !qtyChangeRaw) throw new Error(`Invalid row format: ${row}`);
+                if (!sku || !warehouseName || !totalQtyRaw || !reservedQtyRaw) throw new Error(`Invalid row format: ${row}`);
 
-                const quantityChange = parseInt(qtyChangeRaw);
-                if (isNaN(quantityChange)) throw new Error(`Invalid quantity: ${qtyChangeRaw}`);
+                const newTotal = parseInt(totalQtyRaw);
+                const newReserved = parseInt(reservedQtyRaw);
+                if (isNaN(newTotal) || isNaN(newReserved)) throw new Error(`Invalid quantities in row: ${row}`);
+                if (newReserved > newTotal) throw new Error(`Reserved cannot be greater than Total for SKU: ${sku}`);
+                if (newTotal < 0 || newReserved < 0) throw new Error(`Negative quantities not allowed: ${row}`);
 
                 const result = await db.transaction(async (tx: any) => {
                     // Find Product
@@ -287,31 +291,63 @@ inventoryRouter.post('/upload', async (c) => {
 
                     let movedInv;
                     if (!currentInv) {
-                        if (quantityChange < 0) throw new Error("Cannot decrease non-existent stock");
                         [movedInv] = await tx.insert(schema.inventory).values({
                             warehouseId: warehouse.id,
                             productId: product.id,
-                            totalQuantity: quantityChange,
-                            reservedQuantity: 0
+                            totalQuantity: newTotal,
+                            reservedQuantity: newReserved
                         }).returning();
+
+                        if (newTotal > 0) {
+                            await tx.insert(schema.stockMovements).values({
+                                productId: product.id,
+                                toWarehouseId: warehouse.id,
+                                quantity: newTotal,
+                                movementType: 'ADD',
+                                referenceId: reason || 'Initial Stock Upload'
+                            });
+                        }
+                        if (newReserved > 0) {
+                            await tx.insert(schema.stockMovements).values({
+                                productId: product.id,
+                                fromWarehouseId: warehouse.id,
+                                quantity: newReserved,
+                                movementType: 'RESERVE',
+                                referenceId: reason || 'Initial Reserved Stock'
+                            });
+                        }
                     } else {
-                        const newTotal = currentInv.totalQuantity + quantityChange;
-                        if (newTotal - currentInv.reservedQuantity < 0) throw new Error("Insufficient available stock");
+                        const diffTotal = newTotal - currentInv.totalQuantity;
+                        const diffReserved = newReserved - currentInv.reservedQuantity;
+
+                        if (diffTotal === 0 && diffReserved === 0) return currentInv;
 
                         [movedInv] = await tx.update(schema.inventory)
-                            .set({ totalQuantity: newTotal, updatedAt: new Date() })
+                            .set({ totalQuantity: newTotal, reservedQuantity: newReserved, updatedAt: new Date() })
                             .where(eq(schema.inventory.id, currentInv.id))
                             .returning();
-                    }
 
-                    await tx.insert(schema.stockMovements).values({
-                        productId: product.id,
-                        toWarehouseId: quantityChange > 0 ? warehouse.id : null,
-                        fromWarehouseId: quantityChange < 0 ? warehouse.id : null,
-                        quantity: Math.abs(quantityChange),
-                        movementType: quantityChange > 0 ? 'ADD' : 'REMOVE',
-                        referenceId: reason || 'CSV Bulk Upload'
-                    });
+                        if (diffTotal !== 0) {
+                            await tx.insert(schema.stockMovements).values({
+                                productId: product.id,
+                                toWarehouseId: diffTotal > 0 ? warehouse.id : null,
+                                fromWarehouseId: diffTotal < 0 ? warehouse.id : null,
+                                quantity: Math.abs(diffTotal),
+                                movementType: diffTotal > 0 ? 'ADD' : 'REMOVE',
+                                referenceId: reason || 'CSV Sync Total Adjust'
+                            });
+                        }
+
+                        if (diffReserved !== 0) {
+                            await tx.insert(schema.stockMovements).values({
+                                productId: product.id,
+                                fromWarehouseId: warehouse.id,
+                                quantity: Math.abs(diffReserved),
+                                movementType: diffReserved > 0 ? 'RESERVE' : 'UNRESERVE',
+                                referenceId: reason || 'CSV Sync Reserve Adjust'
+                            });
+                        }
+                    }
 
                     return movedInv; // Must return something
                 });
